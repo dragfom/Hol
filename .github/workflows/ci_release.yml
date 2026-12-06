@@ -1,0 +1,66 @@
+name: Test & Build Ultra Boolean WASM
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - 'dist/ultra_boolean.js'
+      - 'dist/ultra_boolean.wasm'
+      - '**.md'
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Native C++20 Stress Tests
+        run: |
+          g++ -std=c++20 -O3 -fno-fast-math -ffp-contract=off -Wall -Wextra \
+            -DRUN_STRESS_TEST ultra_boolean.cpp -o stress_test
+          ./stress_test
+
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Compile ultra_boolean.cpp to WebAssembly (SIMD128 + Strict IEEE-754)
+        run: |
+          mkdir -p dist
+          em++ ultra_boolean.cpp -o dist/ultra_boolean.js \
+            -std=c++20 -O3 -msimd128 -flto -fno-exceptions -fno-rtti \
+            -fno-fast-math -ffp-contract=off \
+            -sSTRICT -sEXPORT_ES6=1 -sMODULARIZE=1 -sENVIRONMENT=web,worker,node \
+            -sINITIAL_MEMORY=33554432 -sMAXIMUM_MEMORY=167772160 -sALLOW_MEMORY_GROWTH=1 \
+            -sEXPORTED_FUNCTIONS=_malloc,_free,_engine_reset,_engine_add_mesh,_engine_evaluate_csg,_engine_get_positions_ptr,_engine_get_vertex_count,_engine_get_normals_ptr,_engine_get_indices_ptr,_engine_get_index_count \
+            -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPF32,HEAPU32
+
+      - name: Verify WASM Bundle & Node.js Smoke Test
+        run: |
+          ls -lh dist/ultra_boolean.js dist/ultra_boolean.wasm
+          node --input-type=module -e "
+            import createModule from './dist/ultra_boolean.js';
+            const M = await createModule();
+            M._engine_reset();
+            console.log('WASM initialized successfully!');
+          "
+
+      - name: Auto-Commit Built WASM to dist/ for jsDelivr CDN
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add dist/ultra_boolean.js dist/ultra_boolean.wasm
+          if ! git diff --cached --quiet; then
+            git commit -m "build: update ultra_boolean WASM [skip ci]"
+            git push
+          fi
